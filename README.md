@@ -28,6 +28,11 @@ tokens starts the same flow by itself: the url and the code are in the log and r
 `<name>/status/login` until approved, with a new code whenever one expires, so an unattended
 service (a container) can be logged in from any dashboard that shows the topic.
 
+A stored refresh token that tado does not accept is tried three times, 30 seconds apart, before a
+code is shown, and once more before every new code. The client library does not say why a refresh
+failed, so a token endpoint that is down for a while looks like a dead token: the prompt may
+appear, and it goes away by itself when the token is accepted again.
+
 ## Docker
 
 Multi-arch image (amd64, arm64, armv7). The login happens while running:
@@ -39,7 +44,9 @@ docker logs tado2mqtt     # "login: open https://login.tado.com/oauth2/device?us
 ```
 
 `/data` is the state directory: `tokens.json` and `budget.json` live there. The image runs as
-uid 1000; a bind mount must be writable for that user.
+uid 1000; a bind mount must be writable for that user. The adapter checks that at start and exits
+with the reason when it is not: tado rotates the refresh token with every refresh, and a token
+that cannot be written means a new login after the next restart.
 
 ## Topics
 
@@ -55,6 +62,8 @@ Instance name `tado` (`--name`); status payloads are `{"val": ..., "ts": ..., "l
 | `tado/status/home/presence_locked`                    | yes      | `true` when set by hand, `false` under geofencing                                                              |
 | `tado/status/bridge/zones`                            | yes      | number of zones                                                                                                |
 | `tado/status/bridge/quota`                            | yes      | `{used, limit, reserve, remaining, reset, blocked, api}`                                                       |
+| `tado/status/bridge/error`                            | yes      | what is wrong while the adapter goes on, one line; empty when nothing is (see below)                           |
+| `tado/result/<the path of a command>`                 | no       | the answer to a command: `{"ok": true, "ts": ...}` or `{"ok": false, "error": "...", "ts": ...}`               |
 | `tado/status/zones/<zone>/temperature`                | yes      | °C                                                                                                             |
 | `tado/status/zones/<zone>/humidity`                   | yes      | %                                                                                                              |
 | `tado/status/zones/<zone>/heating_power`              | yes      | % (heating zones)                                                                                              |
@@ -75,6 +84,20 @@ Instance name `tado` (`--name`); status payloads are `{"val": ..., "ts": ..., "l
 `--zone-topics id`. Two zones with the same slug get their id appended. A renamed zone moves to
 new topics and the old ones are cleared.
 
+A zone tado lists but gives no state for has its items cleared until a state comes back, so its
+last values do not stand as current; the zone list is read again once. An answer with a state for
+none of the zones counts as a failed poll (`connected` 1).
+
+`tado/status/bridge/error` carries the problems that do not stop the adapter, joined by `; `:
+
+- `polling stopped until <time> (<reason>); the zone values are older than that`: the request
+  budget refused a poll. `connected` stays 2, because tado is reachable and commands still work.
+- `the rotated refresh token could not be written to <file> (...); …`: after a restart a login
+  will be needed. It stays until a token is written again.
+- `the token file <file> is not usable (...); a login is needed`: the file is there and holds no
+  token that can be read. A file that cannot be read at all stops the start instead.
+- `the request counters could not be written to <file> (...)`.
+
 ### Commands
 
 | topic                                      | payload                                                                   |
@@ -86,8 +109,32 @@ new topics and the old ones are cleared.
 | `tado/set/home/presence`                   | `HOME`, `AWAY` or `AUTO` (geofencing)                                     |
 
 `termination` is `next_time_block` (until the schedule changes, the default), `manual` (until
-changed again) or a number of seconds. Every command is followed by a poll, so the status reflects
+changed again) or a number of seconds. Every command is followed by a read, so the status reflects
 what tado did, not what was asked.
+
+### Results
+
+Every command is answered once, on the same path under `result` instead of `set`, not retained:
+
+```
+tado/set/zones/woonkamer/target_temperature   21
+tado/result/zones/woonkamer/target_temperature   {"ok": true, "ts": 1798545600000}
+tado/result/zones/woonkamer/target_temperature   {"ok": false, "error": "budget: daily request limit reached (wait 3600 s)", "ts": 1798545600000}
+```
+
+- `ok: true` means tado answered the command with a 2xx. The answer comes after the read that
+  follows the command, so the status items are those of after the command. When that read fails
+  the command still went through and the answer is still `ok: true`; the failed read shows the way
+  a failed poll does (`connected` 1, or `polling stopped` on `status/bridge/error`).
+- `ok: false` carries the reason in one line: not connected to tado yet, an unknown zone or item,
+  a value that cannot be read (an overlay `power` other than `ON` or `OFF` included), the request
+  budget, an http error from tado.
+- A command tado does not answer within 30 seconds is answered
+  `{"ok": false, "error": "no answer from tado within 30 s"}`. It may still go through afterwards;
+  the log says so when it does.
+
+This is an addition to the mqtt-smarthome convention: mqtt-interfaces-core only logs a failed
+command.
 
 ## Home Assistant
 
@@ -109,7 +156,9 @@ its own counters. The adapter spends them like this:
 | every command                                        | 2 (the command and the poll after it) |
 
 Polling stops when only `--budget-reserve` requests are left (10), so commands still work; a 429
-blocks until the api's window resets. `tado/status/bridge/quota` shows where the day stands.
+blocks until the api's window resets. `tado/status/bridge/quota` shows where the day stands, and
+`tado/status/bridge/error` says so while polling is stopped. The read after a command is part of
+the command and comes out of the reserve too.
 
 ## Options
 

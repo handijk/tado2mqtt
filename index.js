@@ -18,10 +18,21 @@ import {login, TokenStore} from './lib/auth.js';
 import {Budget} from './lib/budget.js';
 import {TadoBridge} from './lib/bridge.js';
 import {discoveryModel} from './lib/hadiscovery.js';
+import {withResult} from './lib/result.js';
+import {checkStateFiles} from './lib/state.js';
 
 handleInstall(config);
 
 const tado = new Tado();
+const budgetFile = path.join(config.stateDir, 'budget.json');
+
+// A token or a counter that cannot be kept is found out here, not at the next restart.
+try {
+    checkStateFiles(config.login ? [config.tokenFile] : [config.tokenFile, budgetFile]);
+} catch (err) {
+    createLogger({envPrefix: config.$envPrefix, level: config.verbosity}).error(`tado: ${err.message}`);
+    process.exit(1);
+}
 
 if (config.login) {
     const log = createLogger({envPrefix: config.$envPrefix, level: config.verbosity});
@@ -29,8 +40,13 @@ if (config.login) {
     for (const sig of ['SIGINT', 'SIGTERM']) {
         process.on(sig, () => abort.abort());
     }
-    const store = new TokenStore(config.tokenFile, log);
-    const ok = await login({tado, store, seed: config.refreshToken, log, signal: abort.signal, once: true});
+    // set while the token is not on disk; the store has logged why
+    let notStored = null;
+    const store = new TokenStore(config.tokenFile, log, (text) => {
+        notStored = text;
+    });
+    const ok =
+        (await login({tado, store, seed: config.refreshToken, log, signal: abort.signal, once: true})) && !notStored;
     if (ok) {
         log.info(`tokens written to ${config.tokenFile}`);
         const me = await tado.getMe();
@@ -40,12 +56,6 @@ if (config.login) {
     }
     process.exit(ok ? 0 : 1);
 }
-
-const budget = new Budget({
-    dailyLimit: config.dailyLimit,
-    reserve: config.budgetReserve,
-    file: path.join(config.stateDir, 'budget.json'),
-});
 
 let bridge = null;
 
@@ -65,11 +75,21 @@ const adapter = createAdapter({
             zones: bridge ? bridge.zoneList() : [],
             home: bridge && bridge.home ? bridge.home : {},
         }),
-    onSet: (parts, value) => bridge.handleSet(parts, value),
+    // every command is answered on <name>/result/<the same path>, see lib/result.js
+    onSet: withResult({
+        handler: (parts, value) => bridge.handleSet(parts, value),
+        publish: (parts, result) => adapter.publish(adapter.topic('result', ...parts), result),
+        log: {warn: (...args) => adapter.log.warn(...args)},
+    }),
     onShutdown: () => bridge.stop(),
 });
 
-budget.log = adapter.log;
+const budget = new Budget({
+    dailyLimit: config.dailyLimit,
+    reserve: config.budgetReserve,
+    file: budgetFile,
+    log: adapter.log,
+});
 bridge = new TadoBridge({tado, adapter, budget, config});
 
 adapter.start();

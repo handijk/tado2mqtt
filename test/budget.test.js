@@ -41,6 +41,39 @@ describe('budget', () => {
         assert.equal(b.snapshot().used, 0);
     });
 
+    test('an answer without ratelimit headers leaves our own count as it is', () => {
+        const b = new Budget({dailyLimit: 100, reserve: 10, now: () => 1_000_000});
+        b.take();
+        b.take();
+        // what node-tado-client hands out when the headers are missing, and when one cannot be read
+        b.record({rateLimit: {policy: {quota: 0, window: 0}, current: {remaining: 0, resetsIn: undefined}}});
+        assert.equal(b.snapshot().used, 2);
+        b.record({rateLimit: {policy: {quota: NaN, window: 86400}, current: {remaining: 60, resetsIn: 10}}});
+        assert.equal(b.snapshot().used, 2);
+        assert.equal(b.snapshot().api, null);
+        b.record({rateLimit: {policy: {quota: 100, window: 86400}, current: {remaining: 60, resetsIn: NaN}}});
+        assert.equal(b.snapshot().used, 40);
+        assert.equal(b.snapshot().api.resetsIn, null);
+    });
+
+    test('counters that cannot be written are reported, and taken back by the next write', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tado2mqtt-'));
+        fs.writeFileSync(path.join(dir, 'blocked'), '');
+        const problems = [];
+        const b = new Budget({
+            file: path.join(dir, 'blocked', 'budget.json'),
+            onProblem: (text) => problems.push(text),
+        });
+        b.take();
+        b.flush();
+        assert.equal(problems.length, 1);
+        assert.match(problems[0], /request counters could not be written to .*budget\.json \(/);
+        fs.rmSync(path.join(dir, 'blocked'));
+        b.flush();
+        assert.deepEqual(problems.slice(1), [null]);
+        fs.rmSync(dir, {recursive: true});
+    });
+
     test('the counters survive a restart through the file', () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tado2mqtt-'));
         const file = path.join(dir, 'budget.json');

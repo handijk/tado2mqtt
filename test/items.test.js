@@ -164,6 +164,11 @@ describe('commands', () => {
         });
         assert.deepEqual(parseCommand(['zones', 'keuken', 'overlay'], {power: 'off'}).setting, {power: 'OFF'});
         assert.throws(() => parseCommand(['zones', 'keuken', 'overlay'], {}), /needs a temperature/);
+        // a misspelt off is not "on": it would heat to the given temperature and be answered as done
+        assert.throws(
+            () => parseCommand(['zones', 'keuken', 'overlay'], {power: 'of', temperature: 21}),
+            /overlay power must be ON or OFF, not "of"/,
+        );
         assert.deepEqual(parseCommand(['home', 'presence'], 'away'), {kind: 'presence', presence: 'AWAY'});
         assert.throws(() => parseCommand(['home', 'presence'], 'gone'), /HOME, AWAY or AUTO/);
         assert.throws(() => parseCommand(['zones', 'keuken', 'colour'], 1), /unknown item/);

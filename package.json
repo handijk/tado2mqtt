@@ -1,6 +1,6 @@
 {
   "name": "tado2mqtt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Interface between the tado° cloud (heating zones, hot water, home presence) and MQTT",
   "type": "module",
   "main": "index.js",
