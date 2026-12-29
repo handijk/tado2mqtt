@@ -18,6 +18,7 @@ if (!tag) {
 }
 
 const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trim();
+const firstLine = (err) => String((err && err.message) || err).split('\n')[0];
 
 const repoUrl = (() => {
     const remote = process.env.GITHUB_REPOSITORY
@@ -30,8 +31,9 @@ const repoUrl = (() => {
 let previous = '';
 try {
     previous = git('describe', '--tags', '--abbrev=0', tag + '^');
-} catch {
-    // first release
+} catch (err) {
+    // a first release has no earlier tag; any other failure of git reads the same, so it is said
+    console.error(`release notes: no tag before ${tag} (${firstLine(err)}); written as a first release`);
 }
 
 const range = previous ? previous + '..' + tag : tag;
@@ -90,10 +92,12 @@ function changelogSection(version) {
     let text;
     try {
         text = git('show', tag + ':CHANGELOG.md');
-    } catch {
+    } catch (err) {
+        console.error(`release notes: no CHANGELOG.md at ${tag} (${firstLine(err)}); reading the one on disk`);
         try {
             text = fs.readFileSync(path.join(process.cwd(), 'CHANGELOG.md'), 'utf8');
-        } catch {
+        } catch (err2) {
+            console.error(`release notes: no CHANGELOG.md on disk either (${firstLine(err2)}); no changelog section`);
             return '';
         }
     }
